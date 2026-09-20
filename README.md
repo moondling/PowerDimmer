@@ -24,9 +24,23 @@ New features
 * Toggle shade for a specific window via `Win + Alt + S`, usefull for that one bright screen without darkmode
 * Shade an area of a window via `Win + Alt + A` then select the area to shade. The shade will move with the window
 
+## Requirements
+
+* Windows 10 (build 19041 or newer) or Windows 11
+* [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download) to run a release build
+
 ## Building
 
-Just install the [.NET 6.0 SDK](https://dotnet.microsoft.com/en-us/download) and then `dotnet run` 
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download) and then `dotnet run`.
+
+`dotnet publish` produces a single `PowerDimmer.exe` of about 1.3 MB, which uses the
+shared .NET runtime rather than bundling it.
+
+## Settings
+
+Settings live in `%APPDATA%\PowerDimmer\settings.json` and are written as you change
+them from the tray menu. A `settings.json` left beside the executable by an older
+build is still read once, so upgrading keeps your brightness and options.
 
 ## Context
 

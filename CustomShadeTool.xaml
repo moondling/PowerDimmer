@@ -1,23 +1,28 @@
-﻿<Window x:Class="PowerDimmer.CustomShadeTool"
+<Window x:Class="PowerDimmer.CustomShadeTool"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:PowerDimmer"
         mc:Ignorable="d"
-        Title="CustomShadeTool" Height="450" Width="800"
-        MouseDown="Canvas_MouseDown"
-            MouseMove="Canvas_MouseMove"    
-            MouseUp="Canvas_MouseUp">
-    <Canvas>
-        <Rectangle 
-            Name="selectionRect"
-            Fill="Black"
-            Canvas.Left="{Binding Path=LeftPos, Mode=TwoWay}"
-            Canvas.Top="{Binding Path=TopPos, Mode=TwoWay}"
-            Width="{Binding Path=ShadeWidth, Mode=TwoWay}"
-            Height="{Binding Path=ShadeHeight, Mode=TwoWay}"
-            >
-        </Rectangle>
+        x:ClassModifier="internal"
+        d:DataContext="{d:DesignInstance Type=local:CustomShadeToolVM}"
+        Title="Select an area to shade"
+        Cursor="Cross"
+        MouseLeftButtonDown="Canvas_MouseDown"
+        MouseMove="Canvas_MouseMove"
+        MouseLeftButtonUp="Canvas_MouseUp"
+        MouseRightButtonUp="Cancel_Click"
+        KeyDown="Window_KeyDown">
+    <Canvas Background="#33FF0000">
+        <Rectangle Name="selectionRect"
+                   Fill="#CC000000"
+                   Stroke="White"
+                   StrokeThickness="1"
+                   StrokeDashArray="4 3"
+                   Canvas.Left="{Binding LeftPos}"
+                   Canvas.Top="{Binding TopPos}"
+                   Width="{Binding ShadeWidth}"
+                   Height="{Binding ShadeHeight}" />
     </Canvas>
 </Window>

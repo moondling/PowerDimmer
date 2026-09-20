@@ -1,316 +1,366 @@
-﻿using System;
-using System.Collections.Generic;
 using System.ComponentModel;
-using System.Linq;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
-using Config.Net;
+using Microsoft.Win32;
+using NHotkey;
 using NHotkey.Wpf;
+using PowerDimmer.Interop;
+using Windows.Win32;
+using Windows.Win32.Foundation;
 
-namespace PowerDimmer
+namespace PowerDimmer;
+
+public partial class App : Application
 {
-    public partial class App : Application
+    private readonly List<DimWindow> dimWindows = [];
+    private readonly List<WindowShade> shades = [];
+    private readonly List<HWND> pinnedHandles = [];
+
+    private Settings settings = null!;
+    private NotifyIconController? tray;
+    private WinEventHook? foregroundHook;
+    private WinEventHook? destroyHook;
+    private HWND currentForeground;
+
+    private void App_Startup(object sender, StartupEventArgs e)
     {
-        private IntPtr curFgHwnd;
-        private ISettings settings;
-        private List<DimWindow> dimWindows { get; } = new();
-        private List<WindowShade> shadeWindows { get; } = new();
-        private SortedSet<IntPtr> pinnedHandles { get; } = new();
-        static Func<int, double> brightnessToOpacity = (b) => 1 - (b / 100.0);
+        settings = Settings.Load();
+        settings.PropertyChanged += OnSettingChanged;
 
-        static GCHandle GCSafetyHandleForActive;
-        static GCHandle GCSafetyHandleForClose;
+        currentForeground = Native.ForegroundWindow;
 
-        public App()
+        tray = new NotifyIconController(settings);
+        tray.ExitClicked += Shutdown;
+
+        RegisterHotkeys();
+
+        foregroundHook = WinEventHook.ForAllWindows(PInvoke.EVENT_SYSTEM_FOREGROUND, OnForegroundChanged);
+        destroyHook = WinEventHook.ForAllWindows(PInvoke.EVENT_OBJECT_DESTROY, OnWindowDestroyed);
+
+        // Monitors can be added, removed or rearranged while the app runs; the
+        // dim layer is rebuilt to match instead of being fixed at startup.
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+
+        settings.DimmingEnabled = settings.ActiveOnLaunch;
+    }
+
+    // --- Hotkeys -----------------------------------------------------------
+
+    private void RegisterHotkeys()
+    {
+        Register("PowerDimmerHotkey", Key.D, ModifierKeys.Windows | ModifierKeys.Control | ModifierKeys.Alt,
+            () => settings.DimmingEnabled = !settings.DimmingEnabled);
+
+        Register("DimToggleHotkey", Key.D, ModifierKeys.Windows | ModifierKeys.Shift, TogglePinned);
+        Register("ShadeToggleHotkey", Key.S, ModifierKeys.Windows | ModifierKeys.Alt, ToggleWindowShade);
+        Register("CustomShadeHotkey", Key.A, ModifierKeys.Windows | ModifierKeys.Alt, StartAreaShade);
+    }
+
+    private static void Register(string name, Key key, ModifierKeys modifiers, Action action)
+    {
+        try
         {
-            settings = new ConfigurationBuilder<ISettings>().UseJsonFile("settings.json").Build();
-            settings.DimmingEnabled = settings.ActiveOnLaunch;
-            settings.PropertyChanged += (s, e) =>
+            HotkeyManager.Current.AddOrReplace(name, key, modifiers, true, (_, e) =>
             {
-                if (e.PropertyName == nameof(settings.Brightness))
-                {
-                    dimWindows.ForEach(w => w.Opacity = brightnessToOpacity(settings.Brightness));
-                }
-                else if (e.PropertyName == nameof(settings.DimmingEnabled))
-                {
-                    if (settings.DimmingEnabled)
-                    {
-                        dimOn(curFgHwnd);
-                    }
-                    else
-                    {
-                        dimOff();
-                    }
-                }
-            };
-        }
-
-        private void App_Startup(object sender, StartupEventArgs e)
-        {
-            curFgHwnd = Win32.GetForegroundWindow();
-
-            var iconController = new NotifyIconController(settings);
-            iconController.ExitClicked += () => Shutdown();
-            Exit += (e, s) =>
-            {
-                iconController.NotifyIcon.Visible = false;
-                iconController.NotifyIcon.Icon.Dispose();
-                iconController.NotifyIcon.Dispose();
-            };
-
-            HotkeyManager.Current.AddOrReplace("PowerDimmerHotkey", Key.D, ModifierKeys.Windows | ModifierKeys.Control | ModifierKeys.Alt, true, (s, e) =>
-            {
-                settings.DimmingEnabled = !settings.DimmingEnabled;
-            });
-
-            HotkeyManager.Current.AddOrReplace("DimToggleHotkey", Key.D, ModifierKeys.Windows | ModifierKeys.Shift, true, (s, e) =>
-            {
-                if (!settings.DimmingEnabled)
-                {
-                    return;
-                }
-
-                var hwnd = Win32.GetForegroundWindow();
-                if (pinnedHandles.Contains(hwnd))
-                {
-                    pinnedHandles.Remove(hwnd);
-                }
-                else
-                {
-                    pinnedHandles.Add(hwnd);
-                }
-            });
-
-            HotkeyManager.Current.AddOrReplace("ShadeToggleHotkey", Key.S, ModifierKeys.Windows | ModifierKeys.Alt, true, (s, e) =>
-            {
-                if (!settings.WindowShadeEnabled)
-                {
-                    return;
-                }
-
-                //unshade window if exists
-                var hwnd = Win32.GetForegroundWindow();
-                var shadedWindow = shadeWindows.SingleOrDefault(w => w.TargetHandle == hwnd);
-                if (shadedWindow != null)
-                {
-                    shadedWindow.Close();
-                    shadeWindows.Remove(shadedWindow);
-                }
-                else
-                {
-                    var opacity = brightnessToOpacity(settings.Brightness);
-                    var shade = new WindowShade(hwnd)
-                    {
-                        Opacity = opacity
-                    };
-                    shade.Show();
-                    shadeWindows.Add(shade);
-                }
-            });
-
-            HotkeyManager.Current.AddOrReplace("CustomShadeHotkey", Key.A, ModifierKeys.Windows | ModifierKeys.Alt, true, (s, e) =>
-            {
-                if (!settings.WindowShadeEnabled)
-                {
-                    return;
-                }
-
-                var hwnd = Win32.GetForegroundWindow();
-                var shadedWindow = shadeWindows.SingleOrDefault(w => w.TargetHandle == hwnd);
-                if (shadedWindow != null)
-                {
-                    shadedWindow.Close();
-                    shadeWindows.Remove(shadedWindow);
-                }
-                var opacity = brightnessToOpacity(settings.Brightness);
-                var customShadeCreatedDelegate = new Win32.CustomShadeCreatedEventDelegate(CreatedCustomShadeEventProc);
-                var customShade = new CustomShadeTool(hwnd, customShadeCreatedDelegate);
-                customShade.Show();
-            });
-
-            if (settings.ActiveOnLaunch)
-            {
-                dimOn(curFgHwnd);
-            }
-
-            var eventDelegate = new Win32.WinEventDelegate(WinEventProc);
-            GCSafetyHandleForActive = GCHandle.Alloc(eventDelegate);
-            Win32.SetWinEventHook(Win32.EVENT_SYSTEM_FOREGROUND, Win32.EVENT_SYSTEM_FOREGROUND,
-                                  IntPtr.Zero, eventDelegate, 0, 0, Win32.WINEVENT_OUTOFCONTEXT);
-
-            var eventClosedDelegate = new Win32.WinEventDelegate(WinCloseEventProc);
-            GCSafetyHandleForClose = GCHandle.Alloc(eventClosedDelegate);
-            Win32.SetWinEventHook(Win32.SWEH_Events.EVENT_OBJECT_DESTROY, Win32.SWEH_Events.EVENT_OBJECT_DESTROY,
-                                  IntPtr.Zero, eventClosedDelegate, 0, 0, Win32.WINEVENT_OUTOFCONTEXT);
-        }
-
-        private void dimOn(IntPtr fgHwnd)//creates a dim window on each screen
-        {
-            var opacity = brightnessToOpacity(settings.Brightness);
-            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
-            {
-                var win = new DimWindow(settings)
-                {
-                    Left = screen.Bounds.Left,
-                    Top = screen.Bounds.Top,
-                    Opacity = opacity
-                };
-                win.Show();
-                dimWindows.Add(win);
-            }
-
-            UpdateDimming(fgHwnd);
-        }
-
-        private void dimOff()
-        {
-            dimWindows.ForEach(w => w.Close());
-            dimWindows.Clear();
-            // the following maintains the proper
-            // foreground window upon disabling
-            Win32.SetForegroundWindow(curFgHwnd);
-        }
-
-        // https://stackoverflow.com/questions/4372055/detect-active-window-changed-using-c-sharp-without-polling/10280800#10280800
-        // https://docs.microsoft.com/en-us/windows/win32/winauto/event-constants
-        public void WinEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
-        {
-            if (settings.DimmingEnabled)
-            {
-                if (Win32.IsStandardWindow(hwnd) && Win32.HasNoVisibleOwner(hwnd))
-                {
-                    curFgHwnd = hwnd;
-                    if (settings.DimmingEnabled)
-                    {
-                        UpdateDimming(hwnd);
-                    }
-                }
-            }
-            if (settings.WindowShadeEnabled)
-            {
-                var whwnd = Win32.GetForegroundWindow();
-                WindowShade windowShade = shadeWindows.SingleOrDefault(s => s.TargetHandle == whwnd);
-                if (windowShade != null)
-                {
-                    UpdateShade(whwnd, windowShade);
-                }
-            }
-        }
-        public void WinCloseEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
-        {
-            if (settings.WindowShadeEnabled)
-            {
-                WindowShade windowShade = shadeWindows.SingleOrDefault(s => s.TargetHandle == hwnd);
-                if(windowShade != null)
-                {
-                    windowShade.Close();
-                    shadeWindows.Remove(windowShade);
-                }
-            }
-
-            if(settings.DimTaskbar)
-            {
-                IntPtr taskbarHwnd = Win32.FindWindow("Shell_TrayWnd", null);
-                if (taskbarHwnd != IntPtr.Zero)
-                {
-                    Win32.SetWindowPos(taskbarHwnd, Win32.HWND_BOTTOM, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-                }
-            }
-        }
-
-        private void UpdateDimming(IntPtr fgHwnd)
-        {
-            // Set the incoming/foreground handle as TOP...
-            Win32.SetWindowPos(fgHwnd, Win32.HWND_TOP, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-            IntPtr? firstPinned = null;
-            foreach (var pinHandle in pinnedHandles)
-            {
-                if (pinHandle == fgHwnd) continue; // if pinned but also foreground skip
-                // Place each pinned window under the foreground
-                Win32.SetWindowPos(pinHandle, fgHwnd, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-                // store the first pinned handle we didn't skip over
-                firstPinned ??= pinHandle;
-            }
-            foreach (var dimWin in dimWindows)
-            {
-                // Finally place the dimmer window behind the first pinned or foreground
-                Win32.SetWindowPos(dimWin.Handle, firstPinned ?? fgHwnd, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-            }
-
-            if(settings.DimTaskbar)
-            {
-                IntPtr taskbarHwnd = Win32.FindWindow("Shell_TrayWnd", null);
-                if (taskbarHwnd != IntPtr.Zero)
-                {
-                    Win32.SetWindowPos(taskbarHwnd, Win32.HWND_BOTTOM, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-                }
-            }
-        }
-
-        private void UpdateShade(IntPtr shadedHwnd, WindowShade windowShade)
-        {
-            // Set the window shade handle as TOP...
-            Win32.SetWindowPos(windowShade.Handle, Win32.HWND_TOPMOST, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-            //delay making it not top because the window seems to end up on top immediatly afterwards
-            Task.Run(() => 
-            {
-                System.Threading.Thread.Sleep(500);
-                Win32.SetWindowPos(windowShade.Handle, Win32.HWND_NOTOPMOST, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE); 
+                e.Handled = true;
+                action();
             });
         }
-
-        public void CreatedCustomShadeEventProc(Window shadeTool, IntPtr hwnd, double left, double top, double width, double height)
+        catch (HotkeyAlreadyRegisteredException)
         {
-            var shadedWindow = shadeWindows.SingleOrDefault(w => w.TargetHandle == hwnd);
-            if (shadedWindow != null)
-            {
-                shadedWindow.Close();
-                shadeWindows.Remove(shadedWindow);
-            }
-            else
-            {
-                var opacity = brightnessToOpacity(settings.Brightness);
-                var shade = new WindowShade(hwnd, left, top, width, height)
-                {
-                    Opacity = opacity
-                };
-                shade.Show();
-                shadeWindows.Add(shade);
-            }
-            shadeTool.Close();
-        }
-
-        protected override void OnExit(ExitEventArgs e)
-        {
-            base.OnExit(e);
-            if(GCSafetyHandleForActive.IsAllocated)
-            {
-                GCSafetyHandleForActive.Free();
-            }
-            if(GCSafetyHandleForClose.IsAllocated)
-            {
-                GCSafetyHandleForClose.Free();
-            }
+            // Another application owns this combination. Losing one shortcut is
+            // not a reason to refuse to start.
         }
     }
 
-    public interface ISettings : INotifyPropertyChanged
+    /// <summary>Pins or unpins the focused window so it stays undimmed.</summary>
+    private void TogglePinned()
     {
-        [Option(Alias = "activeOnLaunch", DefaultValue = true)]
-        bool ActiveOnLaunch { get; set; }
+        if (!settings.DimmingEnabled)
+        {
+            return;
+        }
 
-        [Option(Alias = "dimmingEnabled", DefaultValue = false)]
-        bool DimmingEnabled { get; set; }
+        var hwnd = Native.ForegroundWindow;
+        if (!pinnedHandles.Remove(hwnd))
+        {
+            pinnedHandles.Add(hwnd);
+        }
 
-        [Option(Alias = "dimTaskbar", DefaultValue = true)]
-        bool DimTaskbar { get; set; }
+        UpdateDimming(currentForeground);
+    }
 
-        [Option(Alias = "brightness", DefaultValue = 50)]
-        int Brightness { get; set; }
+    /// <summary>Shades or unshades the whole of the focused window.</summary>
+    private void ToggleWindowShade()
+    {
+        if (!settings.WindowShadeEnabled)
+        {
+            return;
+        }
 
-        [Option(Alias = "windowShadeEnabled", DefaultValue = true)]
-        bool WindowShadeEnabled { get; set; }
+        var hwnd = Native.ForegroundWindow;
+        if (RemoveShadeFor(hwnd))
+        {
+            return;
+        }
+
+        AddShade(hwnd, null);
+    }
+
+    /// <summary>Opens the area picker over the focused window.</summary>
+    private void StartAreaShade()
+    {
+        if (!settings.WindowShadeEnabled)
+        {
+            return;
+        }
+
+        var hwnd = Native.ForegroundWindow;
+        if (RemoveShadeFor(hwnd))
+        {
+            return;
+        }
+
+        var tool = new CustomShadeTool(hwnd);
+        tool.AreaSelected += (target, area) => AddShade(target, area);
+        tool.Show();
+    }
+
+    // --- Shades ------------------------------------------------------------
+
+    private void AddShade(HWND target, RECT? area)
+    {
+        if (target.IsNull)
+        {
+            return;
+        }
+
+        var shade = new WindowShade(target, area) { Opacity = settings.Opacity };
+        shade.TargetClosed += RemoveShade;
+        shades.Add(shade);
+        shade.Show();
+        shade.SyncToTarget();
+    }
+
+    private bool RemoveShadeFor(HWND target)
+    {
+        var existing = shades.FirstOrDefault(s => s.TargetHandle == target);
+        if (existing is null)
+        {
+            return false;
+        }
+
+        RemoveShade(existing);
+        return true;
+    }
+
+    private void RemoveShade(WindowShade shade)
+    {
+        shades.Remove(shade);
+        shade.TargetClosed -= RemoveShade;
+        shade.Close();
+    }
+
+    // --- Dimming -----------------------------------------------------------
+
+    /// <summary>Creates one dim overlay per monitor and brings it into position.</summary>
+    private void DimOn(HWND foreground)
+    {
+        DisposeDimWindows();
+
+        foreach (var bounds in MonitorLayout.GetMonitorBounds())
+        {
+            var window = new DimWindow(bounds) { Opacity = settings.Opacity };
+            window.Show();
+            dimWindows.Add(window);
+        }
+
+        UpdateDimming(foreground);
+    }
+
+    private void DimOff()
+    {
+        DisposeDimWindows();
+        ApplyTaskbarDimming();
+
+        // Keeps the right window focused as the overlays disappear.
+        Native.Focus(currentForeground);
+    }
+
+    private void DisposeDimWindows()
+    {
+        foreach (var window in dimWindows)
+        {
+            window.Close();
+        }
+
+        dimWindows.Clear();
+    }
+
+    /// <summary>
+    /// Restacks everything: the focused window on top, pinned windows just below
+    /// it, then the dim overlays, then everything else.
+    /// </summary>
+    private void UpdateDimming(HWND foreground)
+    {
+        if (dimWindows.Count == 0)
+        {
+            return;
+        }
+
+        Native.BringToTop(foreground);
+
+        HWND? firstPinned = null;
+        foreach (var pinned in pinnedHandles)
+        {
+            if (pinned == foreground)
+            {
+                continue; // pinned and focused, already on top
+            }
+
+            Native.PlaceAbove(pinned, foreground);
+            firstPinned ??= pinned;
+        }
+
+        foreach (var window in dimWindows)
+        {
+            Native.PlaceAbove(window.Handle, firstPinned ?? foreground);
+        }
+
+        ApplyTaskbarDimming();
+
+        // Shades sit directly above the windows they cover, so they survive the
+        // restack without ever being made topmost.
+        foreach (var shade in shades)
+        {
+            shade.SyncToTarget();
+        }
+    }
+
+    /// <summary>
+    /// Pushes the taskbar under the dim layer, or restores it. The old code only
+    /// ever pushed it down, so turning the option off left the taskbar buried.
+    /// </summary>
+    private void ApplyTaskbarDimming()
+    {
+        var taskbar = Native.FindTaskbar();
+        if (taskbar.IsNull)
+        {
+            return;
+        }
+
+        if (settings.DimTaskbar && settings.DimmingEnabled)
+        {
+            Native.SendToBottom(taskbar);
+        }
+        else
+        {
+            Native.PlaceAbove(taskbar, HWND.HWND_TOPMOST);
+        }
+    }
+
+    // --- Events ------------------------------------------------------------
+
+    private void OnForegroundChanged(uint eventType, HWND hwnd)
+    {
+        if (settings.DimmingEnabled && WindowInspector.IsStandardWindow(hwnd) && WindowInspector.HasNoVisibleOwner(hwnd))
+        {
+            currentForeground = hwnd;
+            UpdateDimming(hwnd);
+        }
+
+        foreach (var shade in shades)
+        {
+            shade.SyncToTarget();
+        }
+    }
+
+    private void OnWindowDestroyed(uint eventType, HWND hwnd)
+    {
+        pinnedHandles.Remove(hwnd);
+
+        // Shades clean themselves up through their own per-target hook; this
+        // catches any whose hook was installed before the target went away.
+        if (shades.FirstOrDefault(s => s.TargetHandle == hwnd) is { } orphaned)
+        {
+            RemoveShade(orphaned);
+        }
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (settings.DimmingEnabled)
+        {
+            DimOn(currentForeground);
+        }
+    }
+
+    private void OnSettingChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(Settings.Brightness):
+                foreach (var window in dimWindows)
+                {
+                    window.Opacity = settings.Opacity;
+                }
+
+                foreach (var shade in shades)
+                {
+                    shade.Opacity = settings.Opacity;
+                }
+
+                break;
+
+            case nameof(Settings.DimmingEnabled):
+                if (settings.DimmingEnabled)
+                {
+                    DimOn(currentForeground);
+                }
+                else
+                {
+                    DimOff();
+                }
+
+                break;
+
+            case nameof(Settings.DimTaskbar):
+                ApplyTaskbarDimming();
+                break;
+
+            case nameof(Settings.WindowShadeEnabled) when !settings.WindowShadeEnabled:
+                foreach (var shade in shades.ToList())
+                {
+                    RemoveShade(shade);
+                }
+
+                break;
+        }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+
+        foreach (var shade in shades.ToList())
+        {
+            RemoveShade(shade);
+        }
+
+        DisposeDimWindows();
+
+        // Restore the taskbar directly rather than through the setting, so
+        // quitting never rewrites the user's saved preference.
+        var taskbar = Native.FindTaskbar();
+        if (!taskbar.IsNull)
+        {
+            Native.PlaceAbove(taskbar, HWND.HWND_TOPMOST);
+        }
+
+        foregroundHook?.Dispose();
+        destroyHook?.Dispose();
+        tray?.Dispose();
+
+        base.OnExit(e);
     }
 }

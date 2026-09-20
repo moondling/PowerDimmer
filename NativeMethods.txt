@@ -1,0 +1,57 @@
+// --- Window styles and z-order ---
+GetWindowLongPtr
+SetWindowLongPtr
+WINDOW_LONG_PTR_INDEX
+WINDOW_STYLE
+WINDOW_EX_STYLE
+SetWindowPos
+SET_WINDOW_POS_FLAGS
+HWND_TOP
+HWND_BOTTOM
+HWND_TOPMOST
+HWND_NOTOPMOST
+ShowWindow
+SHOW_WINDOW_CMD
+MoveWindow
+GetWindowRect
+
+// --- Window discovery / classification ---
+FindWindow
+GetForegroundWindow
+SetForegroundWindow
+GetWindow
+GetAncestor
+GetDesktopWindow
+GetShellWindow
+IsWindowVisible
+IsIconic
+GetClassName
+EnumChildWindows
+GetWindowThreadProcessId
+
+// --- Process path lookup ---
+OpenProcess
+QueryFullProcessImageName
+PROCESS_ACCESS_RIGHTS
+
+// --- WinEvent hooks ---
+SetWinEventHook
+UnhookWinEvent
+EVENT_SYSTEM_FOREGROUND
+EVENT_OBJECT_DESTROY
+EVENT_OBJECT_LOCATIONCHANGE
+EVENT_OBJECT_HIDE
+EVENT_OBJECT_SHOW
+WINEVENT_OUTOFCONTEXT
+WINEVENT_SKIPOWNPROCESS
+OBJECT_IDENTIFIER
+CHILDID_SELF
+
+// --- DWM true frame bounds ---
+DwmGetWindowAttribute
+DWMWINDOWATTRIBUTE
+
+// --- Monitor enumeration (replaces WinForms Screen.AllScreens) ---
+EnumDisplayMonitors
+GetMonitorInfo
+MONITORINFO

@@ -1,104 +1,137 @@
-﻿using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text;
-using System.Threading.Tasks;
-using System.Transactions;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Shapes;
+using PowerDimmer.Interop;
+using Windows.Win32.Foundation;
 
-namespace PowerDimmer
+namespace PowerDimmer;
+
+/// <summary>
+/// A transparent overlay laid over one window, on which the user drags out the
+/// region to shade.
+/// </summary>
+internal partial class CustomShadeTool : Window
 {
-    /// <summary>
-    /// Interaction logic for CustomShadeTool.xaml
-    /// </summary>
-    public partial class CustomShadeTool : Window
+    private readonly CustomShadeToolVM vm = new();
+    private readonly HWND targetHandle;
+
+    public CustomShadeTool(HWND targetHandle)
     {
-        public IntPtr Handle;
-        IntPtr _targetHandle;
-        private Win32.RECT rect;
-        private CustomShadeToolVM vm = new CustomShadeToolVM();
-        public Win32.CustomShadeCreatedEventDelegate _createdCallback;
+        this.targetHandle = targetHandle;
 
-        public CustomShadeTool(IntPtr targetHandle, Win32.CustomShadeCreatedEventDelegate createdCallback)
+        InitializeComponent();
+        DataContext = vm;
+
+        ShowInTaskbar = false;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Topmost = true;
+    }
+
+    /// <summary>Native handle, valid once the window has been shown.</summary>
+    public HWND Handle { get; private set; }
+
+    /// <summary>
+    /// Raised with the chosen region, relative to the target window's top-left in
+    /// physical pixels. Not raised if the user cancels.
+    /// </summary>
+    public event Action<HWND, RECT>? AreaSelected;
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        Handle = (HWND)new WindowInteropHelper(this).EnsureHandle();
+
+        Native.MakeLayered(Handle);
+
+        if (!targetHandle.IsNull)
         {
-            _createdCallback = createdCallback;
-            //ShadeOpacity = shadeOpacity;
-            InitializeComponent();
-            this.DataContext = vm;
-
-            _targetHandle = targetHandle;
-            ShowInTaskbar = false;
-            AllowsTransparency = true;
-            Background = Brushes.Red;
-            Opacity = 0.1;
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
-            Topmost = true;
-
-            if (_targetHandle != IntPtr.Zero)
-            {
-                rect = Win32.GetWindowRectangle(targetHandle);
-
-                Left = rect.Left;
-                Top = rect.Top;
-                Width = rect.Right - rect.Left;
-                Height = rect.Bottom - rect.Top;
-            }
-        }
-        protected override void OnSourceInitialized(EventArgs e)
-        {
-            Handle = new WindowInteropHelper(this).EnsureHandle();
-
-            var style = Win32.GetWindowLong(Handle, Win32.GWL_EXSTYLE);
-            Win32.SetWindowLong(Handle, Win32.GWL_EXSTYLE, style | Win32.WS_EX_LAYERED);
-            Win32.ShowWindow(Handle, Win32.SW_SHOWNORMAL);
-
-            base.OnSourceInitialized(e);
+            Native.Move(Handle, Native.GetFrameBounds(targetHandle));
         }
 
-        private void Canvas_MouseDown(object sender, MouseButtonEventArgs e)
-        {
-            if(e.ChangedButton == MouseButton.Left)
-            {
-                vm.isDragging = true;
-                vm.dragStartPos = e.GetPosition(this);
+        base.OnSourceInitialized(e);
+        Activate();
+        Focus();
+    }
 
-                this.CaptureMouse();
-                e.Handled = true;
-            }
+    private void Canvas_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        vm.IsDragging = true;
+        vm.DragStart = e.GetPosition(this);
+        vm.UpdateRect(vm.DragStart);
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void Canvas_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!vm.IsDragging)
+        {
+            return;
         }
 
-        private void Canvas_MouseMove(object sender, MouseEventArgs e)
+        vm.UpdateRect(e.GetPosition(this));
+        e.Handled = true;
+    }
+
+    private void Canvas_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!vm.IsDragging)
         {
-            if (vm.isDragging)
-            {
-                Point mousePoint = e.GetPosition(this);
-                vm.UpdateRect(mousePoint);
-                e.Handled = true;
-            }
+            return;
         }
 
-        private void Canvas_MouseUp(object sender, MouseButtonEventArgs e)
+        vm.IsDragging = false;
+        ReleaseMouseCapture();
+        e.Handled = true;
+
+        // A stray click is a cancel, not a zero-sized shade.
+        if (vm.ShadeWidth < 2 || vm.ShadeHeight < 2)
         {
-            vm.isDragging = false;
+            Close();
+            return;
+        }
+
+        // Mouse positions arrive in device-independent units. Everything that
+        // places a shade works in physical pixels, so convert here rather than
+        // letting the two coordinate systems drift apart on a scaled display.
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var left = (int)Math.Round(vm.LeftPos * dpi.DpiScaleX);
+        var top = (int)Math.Round(vm.TopPos * dpi.DpiScaleY);
+        var width = (int)Math.Round(vm.ShadeWidth * dpi.DpiScaleX);
+        var height = (int)Math.Round(vm.ShadeHeight * dpi.DpiScaleY);
+
+        AreaSelected?.Invoke(targetHandle, new RECT(left, top, left + width, top + height));
+        Close();
+    }
+
+    private void Cancel_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        Close();
+    }
+
+    private void Window_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Escape)
+        {
             e.Handled = true;
-
-            if(_createdCallback != null && vm.ShadeWidth > 0 && vm.ShadeHeight > 0)
-            {
-                _createdCallback.Invoke(this, _targetHandle, vm.LeftPos, vm.TopPos, vm.ShadeWidth, vm.ShadeHeight);
-            }
+            Close();
         }
+    }
 
+    protected override void OnDeactivated(EventArgs e)
+    {
+        base.OnDeactivated(e);
 
+        // Clicking away abandons the selection instead of leaving an invisible
+        // overlay on top of the target window.
+        if (!vm.IsDragging)
+        {
+            Close();
+        }
     }
 }

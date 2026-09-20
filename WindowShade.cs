@@ -1,142 +1,145 @@
-﻿using System;
-using System.Collections.Generic;
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Linq;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using PowerDimmer.Interop;
+using Windows.Win32;
+using Windows.Win32.Foundation;
 
-namespace PowerDimmer
+namespace PowerDimmer;
+
+/// <summary>
+/// A black overlay pinned to one target window. It covers either the whole
+/// window or a fixed rectangle within it, and follows the window as it moves,
+/// resizes, hides or closes.
+/// </summary>
+internal class WindowShade : Window
 {
-    public partial class WindowShade : Window
+    private readonly RECT? localArea;
+    private WinEventHook? targetHook;
+
+    /// <param name="targetHandle">The window to cover.</param>
+    /// <param name="area">
+    /// Region to cover, relative to the target's top-left in physical pixels.
+    /// Null covers the whole window.
+    /// </param>
+    public WindowShade(HWND targetHandle, RECT? area = null)
     {
-        public IntPtr Handle;
-        IntPtr _targetHandle;
-        static Win32.WinEventDelegate eventMovedDelegate = null;
-        private Win32.RECT rect;
-        static GCHandle GCSafetyHandle;
-        private IntPtr eventHook;
-        public IntPtr TargetHandle { get { return _targetHandle; } }
-        private bool isLocalPos = false;
+        TargetHandle = targetHandle;
+        localArea = area;
 
-        private double _left;
-        private double _top;
-        private double _width;
-        private double _height;
+        ShowInTaskbar = false;
+        AllowsTransparency = true;
+        Background = Brushes.Black;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Focusable = false;
+        Topmost = false;
+    }
 
-        public WindowShade(IntPtr targetHandle)
+    /// <summary>The window this shade is attached to.</summary>
+    public HWND TargetHandle { get; }
+
+    /// <summary>Native handle of the shade itself, valid once shown.</summary>
+    public HWND Handle { get; private set; }
+
+    /// <summary>Raised when the target window goes away and the shade should be dropped.</summary>
+    public event Action<WindowShade>? TargetClosed;
+
+    /// <summary>
+    /// Re-reads the target's position and moves the shade to match, then parks
+    /// the shade directly above the target in the z-order.
+    /// </summary>
+    public void SyncToTarget()
+    {
+        if (Handle.IsNull || TargetHandle.IsNull)
         {
-            _targetHandle = targetHandle;
-            ShowInTaskbar = false;
-            AllowsTransparency = true;
-            Background = Brushes.Black;
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
-
-            //Allocating the delegate to a GCHandle example from here. This prevents it from getting garbage collected and windows throwing a message error.
-            //https://stackoverflow.com/questions/48767318/move-window-when-external-applications-window-moves
-            eventMovedDelegate = new Win32.WinEventDelegate(WinEventMovedProc);
-            GCSafetyHandle = GCHandle.Alloc(eventMovedDelegate);
-
-            if (_targetHandle != IntPtr.Zero)
-            {
-                rect = Win32.GetWindowRectangle(targetHandle);
-                SetPosAndHeight(rect);
-                Left = rect.Left;
-                Top = rect.Top;
-                Width = rect.Right - rect.Left;
-                Height = rect.Bottom - rect.Top;
-
-                uint pid = Win32.GetProcessId(_targetHandle);
-                uint targetThreadId = Win32.GetWindowThreadProcessId(_targetHandle, IntPtr.Zero);
-                eventHook = Win32.SetWinEventHook((uint)Win32.SWEH_Events.EVENT_OBJECT_LOCATIONCHANGE, (uint)Win32.SWEH_Events.EVENT_OBJECT_LOCATIONCHANGE,
-                                      _targetHandle, eventMovedDelegate, pid, targetThreadId, Win32.WINEVENT_OUTOFCONTEXT);
-            }
-
+            return;
         }
 
-        public WindowShade(IntPtr targetHandle, double left, double top, double width, double height)
+        if (!Native.IsVisible(TargetHandle) || Native.IsMinimized(TargetHandle))
         {
-            _targetHandle = targetHandle;
-            ShowInTaskbar = false;
-            AllowsTransparency = true;
-            Background = Brushes.Black;
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
-
-            _left = left;
-            _top = top; 
-            _width = width;
-            _height = height;
-            
-            isLocalPos = true;
-
-            eventMovedDelegate = new Win32.WinEventDelegate(WinEventMovedProc);
-            GCSafetyHandle = GCHandle.Alloc(eventMovedDelegate);
-
-            if (_targetHandle != IntPtr.Zero)
-            {
-                rect = Win32.GetWindowRectangle(targetHandle);
-                Left = rect.Left + left;
-                Top = rect.Top + top;
-                Width = width ;
-                Height = height;
-
-                uint pid = Win32.GetProcessId(_targetHandle);
-                uint targetThreadId = Win32.GetWindowThreadProcessId(_targetHandle, IntPtr.Zero);
-                eventHook = Win32.SetWinEventHook((uint)Win32.SWEH_Events.EVENT_OBJECT_LOCATIONCHANGE, (uint)Win32.SWEH_Events.EVENT_OBJECT_LOCATIONCHANGE,
-                                      _targetHandle, eventMovedDelegate, pid, targetThreadId, Win32.WINEVENT_OUTOFCONTEXT);
-            }
+            Native.Hide(Handle);
+            return;
         }
 
-        public void WinEventMovedProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+        var target = Native.GetFrameBounds(TargetHandle);
+        var rect = localArea is { } local
+            ? new RECT(
+                target.left + local.left,
+                target.top + local.top,
+                target.left + local.left + local.Width,
+                target.top + local.top + local.Height)
+            : target;
+
+        Native.Move(Handle, rect);
+        Native.ShowNoActivate(Handle);
+
+        // Sitting immediately above the target is what keeps the shade visible
+        // without making it topmost. The old code flipped the shade to topmost
+        // and back after a 500 ms sleep on a background thread, which raced with
+        // every other z-order change and could leave it stuck above everything.
+        Native.PlaceAbove(Handle, TargetHandle);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        Handle = (HWND)new WindowInteropHelper(this).EnsureHandle();
+
+        Native.MakeOverlay(Handle);
+
+        if (!TargetHandle.IsNull)
         {
-            if (hwnd != _targetHandle)
+            // Each shade owns its hook, so several shades can coexist.
+            targetHook = WinEventHook.ForWindowThread(
+                TargetHandle,
+                PInvoke.EVENT_OBJECT_DESTROY,
+                PInvoke.EVENT_OBJECT_LOCATIONCHANGE,
+                OnTargetEvent);
+        }
+
+        SyncToTarget();
+
+        base.OnSourceInitialized(e);
+    }
+
+    private void OnTargetEvent(uint eventType, HWND hwnd)
+    {
+        if (hwnd != TargetHandle)
+        {
+            return;
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            Handle();
+        }
+        else
+        {
+            Dispatcher.BeginInvoke(Handle);
+        }
+
+        void Handle()
+        {
+            if (eventType == PInvoke.EVENT_OBJECT_DESTROY)
+            {
+                TargetClosed?.Invoke(this);
                 return;
-            rect = Win32.GetWindowRectangle(_targetHandle);
-            SetPosAndHeight(rect);
-        }
-
-        private void SetPosAndHeight(Win32.RECT rect)
-        {
-            if(!isLocalPos)
-                Win32.MoveWindow(Handle, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, false);
-            else
-            {
-                int left = (int)(rect.Left + _left);
-                int top = (int)(rect.Top + _top);
-                int width = (int)(_width);
-                int height = (int)(_height);
-                Win32.MoveWindow(Handle, left, top, width, height, false);
             }
+
+            SyncToTarget();
         }
+    }
 
-        protected override void OnSourceInitialized(EventArgs e)
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+
+        if (!e.Cancel)
         {
-            Handle = new WindowInteropHelper(this).EnsureHandle();
-
-            var style = Win32.GetWindowLong(Handle, Win32.GWL_EXSTYLE);
-            Win32.SetWindowLong(Handle, Win32.GWL_EXSTYLE, style | Win32.WS_EX_LAYERED | Win32.WS_EX_TRANSPARENT | Win32.WS_EX_NOACTIVATE);
-            Win32.ShowWindow(Handle, Win32.SW_SHOWNORMAL);
-
-            base.OnSourceInitialized(e);
-        }
-
-        protected override void OnClosing(CancelEventArgs e)
-        {
-            base.OnClosing(e);
-            if(!e.Cancel)
-            {
-                if(GCSafetyHandle.IsAllocated)
-                {
-                    GCSafetyHandle.Free();
-                }
-                Win32.UnhookWinEvent(eventHook);
-            }
+            targetHook?.Dispose();
+            targetHook = null;
         }
     }
 }

@@ -5,24 +5,53 @@ on:
       - main
     paths-ignore:
       - "**.md"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions/setup-dotnet@v1
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "6.0.x"
-      - run: |
-          dotnet publish -o PowerDimmer
-          7z a -tzip "PowerDimmer.zip" "./PowerDimmer/*"
-          rm -r "PowerDimmer"
+          dotnet-version: "10.0.x"
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore -c Release
+
+      - name: Publish
+        run: dotnet publish PowerDimmer.csproj --no-restore -c Release -o publish
+
+      - name: Package
+        run: 7z a -tzip "PowerDimmer.zip" "./publish/*"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerDimmer
+          path: PowerDimmer.zip
+
       - uses: richardsimko/update-tag@v1
+        if: github.event_name == 'push'
         with:
           tag_name: ${{ github.ref_name }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: softprops/action-gh-release@v1
+
+      - uses: softprops/action-gh-release@v2
+        if: github.event_name == 'push'
         with:
           prerelease: true
           tag_name: ${{ github.ref_name }}

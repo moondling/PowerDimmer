@@ -1,8 +1,9 @@
-﻿<Application x:Class="PowerDimmer.App"
+<Application x:Class="PowerDimmer.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:PowerDimmer"
     Startup="App_Startup"
+    ThemeMode="System"
     ShutdownMode="OnExplicitShutdown">
     <Application.Resources></Application.Resources>
 </Application>

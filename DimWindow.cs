@@ -1,37 +1,60 @@
-using System;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using PowerDimmer.Interop;
+using Windows.Win32.Foundation;
 
-namespace PowerDimmer
+namespace PowerDimmer;
+
+/// <summary>
+/// A full-screen black overlay covering one monitor. It is layered,
+/// click-through and never activates, so it dims without getting in the way.
+/// </summary>
+internal class DimWindow : Window
 {
-    public partial class DimWindow : Window
+    private RECT bounds;
+
+    public DimWindow(RECT monitorBounds)
     {
-        public IntPtr Handle;
+        bounds = monitorBounds;
 
-        public DimWindow(ISettings settings)
+        ShowInTaskbar = false;
+        AllowsTransparency = true;
+        Background = Brushes.Black;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Focusable = false;
+        Topmost = false;
+    }
+
+    /// <summary>Native handle, valid once the window has been shown.</summary>
+    public HWND Handle { get; private set; }
+
+    /// <summary>
+    /// Moves the overlay onto a new monitor rectangle, used when the display
+    /// arrangement changes.
+    /// </summary>
+    public void SetBounds(RECT monitorBounds)
+    {
+        bounds = monitorBounds;
+        if (!Handle.IsNull)
         {
-            ShowInTaskbar = false;
-            AllowsTransparency = true;
-            Background = Brushes.Black;
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
-
-            // Seems to be required in order for multiple
-            // monitor support to work. Otherwise dim window
-            // remains on primary display in some cases.
-            Width = 1; Height = 1;
+            Native.Move(Handle, bounds);
         }
+    }
 
-        protected override void OnSourceInitialized(EventArgs e)
-        {
-            Handle = new WindowInteropHelper(this).EnsureHandle();
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        Handle = (HWND)new WindowInteropHelper(this).EnsureHandle();
 
-            var style = Win32.GetWindowLong(Handle, Win32.GWL_EXSTYLE);
-            Win32.SetWindowLong(Handle, Win32.GWL_EXSTYLE, style | Win32.WS_EX_LAYERED | Win32.WS_EX_TRANSPARENT | Win32.WS_EX_NOACTIVATE);
-            Win32.ShowWindow(Handle, Win32.SW_SHOWMAXIMIZED);
+        Native.MakeOverlay(Handle);
 
-            base.OnSourceInitialized(e);
-        }
+        // Positioned in physical pixels rather than WPF units: the app is
+        // per-monitor DPI aware, so device-independent coordinates would land in
+        // the wrong place on a secondary monitor with a different scale factor.
+        Native.Move(Handle, bounds);
+
+        base.OnSourceInitialized(e);
     }
 }
