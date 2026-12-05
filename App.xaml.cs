@@ -249,6 +249,13 @@ public partial class App : Application
             lowest = hwnd;
         }
 
+        // Owned windows (e.g. 3ds Max's Render Setup) can't go below their
+        // owner, so Windows may have moved the owner down instead of doing what
+        // was asked. Put the overlays under whichever undimmed window really
+        // ended up lowest, so none of them is left under the dim layer.
+        undimmed.Add(foreground);
+        lowest = WindowInspector.FindLowest(undimmed);
+
         foreach (var window in dimWindows)
         {
             // With no undimmed normal window, the overlays go on top of the

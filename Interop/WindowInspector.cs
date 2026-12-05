@@ -121,6 +121,28 @@ internal static class WindowInspector
         return result;
     }
 
+    /// <summary>
+    /// Of <paramref name="windows"/>, the one that is lowest in the actual
+    /// z-order, skipping always-on-top ones. Windows keeps owned windows above
+    /// their owner and moves the owner when that rule would break, so after a
+    /// restack this can differ from the order that was asked for.
+    /// </summary>
+    internal static HWND? FindLowest(IReadOnlyCollection<HWND> windows)
+    {
+        HWND? lowest = null;
+        PInvoke.EnumWindows((hwnd, _) =>
+        {
+            if (windows.Contains(hwnd) && !IsTopmost(hwnd))
+            {
+                lowest = hwnd; // later in the enumeration means lower
+            }
+
+            return true; // keep enumerating
+        }, default);
+
+        return lowest;
+    }
+
     private static bool IsSystemWindow(HWND window, string className)
     {
         if (window == PInvoke.GetDesktopWindow() || window == PInvoke.GetShellWindow())
