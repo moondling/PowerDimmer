@@ -40,6 +40,8 @@ public partial class App : Application
         // Monitors can be added, removed or rearranged while the app runs; the
         // dim layer is rebuilt to match instead of being fixed at startup.
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        // The work area changes when the taskbar is moved, resized or auto-hidden.
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         settings.DimmingEnabled = settings.ActiveOnLaunch;
     }
@@ -168,7 +170,11 @@ public partial class App : Application
     {
         DisposeDimWindows();
 
-        foreach (var bounds in MonitorLayout.GetMonitorBounds())
+        // When the taskbar should stay bright, cover only each monitor's work
+        // area. The taskbar then can't end up beneath an overlay (which used to
+        // happen after Alt-Tab), and an overlay no longer looks like a
+        // full-screen app to Windows, which reacts by lowering the taskbar.
+        foreach (var bounds in MonitorLayout.GetMonitorBounds(workArea: !settings.DimTaskbar))
         {
             var window = new DimWindow(bounds) { Opacity = settings.Opacity };
             window.Show();
@@ -181,7 +187,10 @@ public partial class App : Application
     private void DimOff()
     {
         DisposeDimWindows();
-        ApplyTaskbarDimming();
+        if (settings.DimTaskbar)
+        {
+            RestoreTaskbar();
+        }
 
         // Keeps the right window focused as the overlays disappear.
         Native.Focus(currentForeground);
@@ -198,8 +207,8 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Restacks everything: the focused window on top, pinned windows just below
-    /// it, then the dim overlays, then everything else.
+    /// Restacks everything: the focused window on top, then the focused app's
+    /// other windows and pinned windows, then the dim overlays, then everything else.
     /// </summary>
     private void UpdateDimming(HWND foreground)
     {
@@ -210,21 +219,41 @@ public partial class App : Application
 
         Native.BringToTop(foreground);
 
-        HWND? firstPinned = null;
+        var undimmed = new List<HWND>();
+        if (settings.UndimSameAppWindows)
+        {
+            undimmed.AddRange(WindowInspector.GetSameProcessWindows(foreground));
+        }
+
         foreach (var pinned in pinnedHandles)
         {
-            if (pinned == foreground)
+            if (pinned != foreground && !undimmed.Contains(pinned))
             {
-                continue; // pinned and focused, already on top
+                undimmed.Add(pinned);
+            }
+        }
+
+        // Always-on-top windows already sit above the overlays. Stacking a
+        // window under one would make that window always-on-top as well, and an
+        // always-on-top overlay can cover the taskbar, so they are skipped.
+        HWND? lowest = WindowInspector.IsTopmost(foreground) ? null : foreground;
+        foreach (var hwnd in undimmed)
+        {
+            if (WindowInspector.IsTopmost(hwnd))
+            {
+                continue;
             }
 
-            Native.PlaceAbove(pinned, foreground);
-            firstPinned ??= pinned;
+            // SetWindowPos puts the window directly *below* the one given
+            Native.PlaceAbove(hwnd, lowest ?? HWND.HWND_TOP);
+            lowest = hwnd;
         }
 
         foreach (var window in dimWindows)
         {
-            Native.PlaceAbove(window.Handle, firstPinned ?? foreground);
+            // With no undimmed normal window, the overlays go on top of the
+            // normal windows, just under the always-on-top ones.
+            Native.PlaceAbove(window.Handle, lowest ?? HWND.HWND_NOTOPMOST);
         }
 
         ApplyTaskbarDimming();
@@ -237,23 +266,29 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Pushes the taskbar under the dim layer, or restores it. The old code only
-    /// ever pushed it down, so turning the option off left the taskbar buried.
-    /// </summary>
+    /// <summary>Pushes the taskbar under the dim layer when it should be dimmed.</summary>
+    /// <remarks>
+    /// When it shouldn't, nothing is done here: the overlays leave the taskbar
+    /// area uncovered. Forcing the taskbar always-on-top on every focus change
+    /// would put it over full-screen games and videos, which Windows lowers it for.
+    /// </remarks>
     private void ApplyTaskbarDimming()
     {
         var taskbar = Native.FindTaskbar();
-        if (taskbar.IsNull)
-        {
-            return;
-        }
-
-        if (settings.DimTaskbar && settings.DimmingEnabled)
+        if (!taskbar.IsNull && settings.DimTaskbar && settings.DimmingEnabled)
         {
             Native.SendToBottom(taskbar);
         }
-        else
+    }
+
+    /// <summary>
+    /// Puts the taskbar back in the always-on-top band, after dimming it pushed
+    /// it to the bottom (which also dropped its always-on-top state).
+    /// </summary>
+    private static void RestoreTaskbar()
+    {
+        var taskbar = Native.FindTaskbar();
+        if (!taskbar.IsNull)
         {
             Native.PlaceAbove(taskbar, HWND.HWND_TOPMOST);
         }
@@ -263,7 +298,8 @@ public partial class App : Application
 
     private void OnForegroundChanged(uint eventType, HWND hwnd)
     {
-        if (settings.DimmingEnabled && WindowInspector.IsStandardWindow(hwnd) && WindowInspector.HasNoVisibleOwner(hwnd))
+        // A dialog or tool window counts as its owning app being focused
+        if (settings.DimmingEnabled && WindowInspector.GetDimmingTarget(hwnd, settings.UndimSameAppWindows) is not null)
         {
             currentForeground = hwnd;
             UpdateDimming(hwnd);
@@ -292,6 +328,14 @@ public partial class App : Application
         if (settings.DimmingEnabled)
         {
             DimOn(currentForeground);
+        }
+    }
+
+    private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category == UserPreferenceCategory.Desktop && settings.DimmingEnabled && !settings.DimTaskbar)
+        {
+            Dispatcher.BeginInvoke(() => DimOn(currentForeground));
         }
     }
 
@@ -325,7 +369,22 @@ public partial class App : Application
                 break;
 
             case nameof(Settings.DimTaskbar):
-                ApplyTaskbarDimming();
+                if (!settings.DimTaskbar)
+                {
+                    RestoreTaskbar();
+                }
+
+                // The overlays cover the whole monitor or just its work area
+                // depending on this setting, so rebuild them.
+                if (settings.DimmingEnabled)
+                {
+                    DimOn(currentForeground);
+                }
+
+                break;
+
+            case nameof(Settings.UndimSameAppWindows) when settings.DimmingEnabled:
+                UpdateDimming(currentForeground);
                 break;
 
             case nameof(Settings.WindowShadeEnabled) when !settings.WindowShadeEnabled:
@@ -341,6 +400,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
 
         foreach (var shade in shades.ToList())
         {
@@ -351,10 +411,9 @@ public partial class App : Application
 
         // Restore the taskbar directly rather than through the setting, so
         // quitting never rewrites the user's saved preference.
-        var taskbar = Native.FindTaskbar();
-        if (!taskbar.IsNull)
+        if (settings.DimTaskbar)
         {
-            Native.PlaceAbove(taskbar, HWND.HWND_TOPMOST);
+            RestoreTaskbar();
         }
 
         foregroundHook?.Dispose();

@@ -50,6 +50,77 @@ internal static class WindowInspector
         return realPid != pid ? Native.GetProcessPath(realPid) : path;
     }
 
+    // Processes that host windows of many unrelated apps, so grouping their
+    // windows by process would keep unrelated things undimmed.
+    private static readonly string[] SharedHostProcesses = [ApplicationFrameHost, "explorer.exe"];
+
+    /// <summary>True when the window is in the always-on-top band.</summary>
+    internal static bool IsTopmost(HWND window) =>
+        Native.GetExStyle(window).HasFlag(WINDOW_EX_STYLE.WS_EX_TOPMOST);
+
+    /// <summary>
+    /// The window that stands for <paramref name="window"/> when it is focused:
+    /// itself for a normal app window, or the app window that owns it for a
+    /// dialog or tool window (e.g. 3ds Max's Render Setup). Null otherwise.
+    /// </summary>
+    internal static HWND? GetDimmingTarget(HWND window, bool includeOwnedWindows)
+    {
+        if (IsStandardWindow(window) && HasNoVisibleOwner(window))
+        {
+            return window;
+        }
+
+        if (!includeOwnedWindows)
+        {
+            return null;
+        }
+
+        var rootOwner = PInvoke.GetAncestor(window, GET_ANCESTOR_FLAGS.GA_ROOTOWNER);
+        return rootOwner != window && IsStandardWindow(rootOwner) && HasNoVisibleOwner(rootOwner)
+            ? rootOwner
+            : null;
+    }
+
+    /// <summary>
+    /// The other visible top-level windows of the process that owns
+    /// <paramref name="window"/> (e.g. 3ds Max's Render Setup and Frame
+    /// Buffer), top of the z-order first.
+    /// </summary>
+    internal static List<HWND> GetSameProcessWindows(HWND window)
+    {
+        var result = new List<HWND>();
+        var pid = Native.GetProcessId(window);
+        if (pid == 0 || pid == (uint)Environment.ProcessId)
+        {
+            return result;
+        }
+
+        var path = Native.GetProcessPath(pid);
+        if (SharedHostProcesses.Any(host => path.EndsWith("\\" + host, StringComparison.OrdinalIgnoreCase)))
+        {
+            return result;
+        }
+
+        // EnumWindows walks top-level windows in z-order, top first.
+        PInvoke.EnumWindows((hwnd, _) =>
+        {
+            if (hwnd != window &&
+                Native.GetProcessId(hwnd) == pid &&
+                Native.IsVisible(hwnd) &&
+                !Native.IsMinimized(hwnd) &&
+                !Native.IsCloaked(hwnd) &&
+                PInvoke.GetWindowRect(hwnd, out var rect) &&
+                rect.Width > 0 && rect.Height > 0)
+            {
+                result.Add(hwnd);
+            }
+
+            return true; // keep enumerating
+        }, default);
+
+        return result;
+    }
+
     private static bool IsSystemWindow(HWND window, string className)
     {
         if (window == PInvoke.GetDesktopWindow() || window == PInvoke.GetShellWindow())

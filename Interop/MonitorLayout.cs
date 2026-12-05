@@ -12,9 +12,10 @@ namespace PowerDimmer.Interop;
 internal static class MonitorLayout
 {
     /// <summary>
-    /// Full bounds, not work areas, of every attached monitor, in physical pixels.
+    /// Bounds of every attached monitor, in physical pixels: the full monitor,
+    /// or with <paramref name="workArea"/> only the part not taken by the taskbar.
     /// </summary>
-    internal static unsafe IReadOnlyList<RECT> GetMonitorBounds()
+    internal static unsafe IReadOnlyList<RECT> GetMonitorBounds(bool workArea = false)
     {
         var bounds = new List<RECT>();
 
@@ -24,7 +25,7 @@ internal static class MonitorLayout
             var info = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
             if (PInvoke.GetMonitorInfo(monitor, ref info))
             {
-                bounds.Add(info.rcMonitor);
+                bounds.Add(workArea ? info.rcWork : info.rcMonitor);
             }
 
             return true; // continue enumeration

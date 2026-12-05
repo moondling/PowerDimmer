@@ -102,6 +102,18 @@ internal static class Native
         return PInvoke.GetWindowRect(hwnd, out var fallback) ? fallback : default;
     }
 
+    /// <summary>
+    /// True when DWM hides the window even though it is "visible", e.g. a window
+    /// on another virtual desktop or a suspended UWP app.
+    /// </summary>
+    internal static unsafe bool IsCloaked(HWND hwnd)
+    {
+        uint cloaked;
+        var hr = PInvoke.DwmGetWindowAttribute(
+            hwnd, DWMWINDOWATTRIBUTE.DWMWA_CLOAKED, &cloaked, sizeof(uint));
+        return hr.Succeeded && cloaked != 0;
+    }
+
     internal static string GetClassName(HWND hwnd)
     {
         Span<char> buffer = stackalloc char[256];

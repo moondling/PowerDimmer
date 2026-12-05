@@ -30,6 +30,7 @@ public sealed class Settings : INotifyPropertyChanged
     private bool activeOnLaunch = true;
     private bool dimTaskbar = true;
     private bool windowShadeEnabled = true;
+    private bool undimSameAppWindows = true;
     private int brightness = 50;
     private bool dimmingEnabled;
 
@@ -60,6 +61,17 @@ public sealed class Settings : INotifyPropertyChanged
     {
         get => dimTaskbar;
         set => Set(ref dimTaskbar, value);
+    }
+
+    /// <summary>
+    /// Whether the focused app's other windows (dialogs, tool windows, a render
+    /// frame buffer) stay undimmed along with it.
+    /// </summary>
+    [JsonPropertyName("undimSameAppWindows")]
+    public bool UndimSameAppWindows
+    {
+        get => undimSameAppWindows;
+        set => Set(ref undimSameAppWindows, value);
     }
 
     /// <summary>Whether the window and area shade hotkeys do anything.</summary>
@@ -109,7 +121,18 @@ public sealed class Settings : INotifyPropertyChanged
             if (File.Exists(path))
             {
                 var json = File.ReadAllText(path);
-                var loaded = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.Settings);
+                Settings? loaded;
+                try
+                {
+                    loaded = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.Settings);
+                }
+                catch (JsonException)
+                {
+                    // Config.Net, used by older builds, wrote every value as a
+                    // string ("false", "40"), which the typed reader rejects.
+                    loaded = LoadLegacy(json);
+                }
+
                 if (loaded is not null)
                 {
                     return loaded;
@@ -122,6 +145,49 @@ public sealed class Settings : INotifyPropertyChanged
         }
 
         return new Settings();
+    }
+
+    /// <summary>
+    /// Reads a settings file where values may be strings, as Config.Net wrote
+    /// them. Unknown or unreadable values keep their defaults.
+    /// </summary>
+    private static Settings LoadLegacy(string json)
+    {
+        var settings = new Settings();
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        static string? Raw(JsonElement root, string name) =>
+            root.TryGetProperty(name, out var value)
+                ? value.ValueKind == JsonValueKind.String ? value.GetString() : value.GetRawText()
+                : null;
+
+        if (bool.TryParse(Raw(root, "activeOnLaunch"), out var activeOnLaunch))
+        {
+            settings.activeOnLaunch = activeOnLaunch;
+        }
+
+        if (bool.TryParse(Raw(root, "dimTaskbar"), out var dimTaskbar))
+        {
+            settings.dimTaskbar = dimTaskbar;
+        }
+
+        if (bool.TryParse(Raw(root, "windowShadeEnabled"), out var windowShadeEnabled))
+        {
+            settings.windowShadeEnabled = windowShadeEnabled;
+        }
+
+        if (bool.TryParse(Raw(root, "undimSameAppWindows"), out var undimSameAppWindows))
+        {
+            settings.undimSameAppWindows = undimSameAppWindows;
+        }
+
+        if (int.TryParse(Raw(root, "brightness"), out var brightness))
+        {
+            settings.brightness = Math.Clamp(brightness, 0, 100);
+        }
+
+        return settings;
     }
 
     /// <summary>Writes settings to disk immediately.</summary>

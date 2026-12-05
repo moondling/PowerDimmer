@@ -27,6 +27,7 @@ IsWindowVisible
 IsIconic
 GetClassName
 EnumChildWindows
+EnumWindows
 GetWindowThreadProcessId
 
 // --- Process path lookup ---

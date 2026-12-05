@@ -44,6 +44,7 @@ internal sealed class NotifyIconController : IDisposable
 
         menu.Items.Add(Toggle("_Dimming active", nameof(Settings.DimmingEnabled), "Ctrl+Win+Alt+D"));
         menu.Items.Add(Toggle("Dim _taskbar", nameof(Settings.DimTaskbar)));
+        menu.Items.Add(Toggle("Keep app's other _windows undimmed", nameof(Settings.UndimSameAppWindows)));
         menu.Items.Add(Toggle("Window _shades enabled", nameof(Settings.WindowShadeEnabled), "Win+Alt+S"));
         menu.Items.Add(Toggle("Active on _launch", nameof(Settings.ActiveOnLaunch)));
         menu.Items.Add(new Separator());
