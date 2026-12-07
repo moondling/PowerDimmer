@@ -129,6 +129,19 @@ internal static class Native
 
     internal static uint GetThreadId(HWND hwnd) => PInvoke.GetWindowThreadProcessId(hwnd);
 
+    /// <summary>True while <paramref name="hwnd"/> holds the mouse capture of its thread.</summary>
+    internal static bool HasMouseCapture(HWND hwnd)
+    {
+        var threadId = GetThreadId(hwnd);
+        if (threadId == 0)
+        {
+            return false; // the window is gone
+        }
+
+        var info = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<GUITHREADINFO>() };
+        return PInvoke.GetGUIThreadInfo(threadId, ref info) && info.hwndCapture == hwnd;
+    }
+
     /// <summary>Full image path of the process owning <paramref name="pid"/>, or empty on failure.</summary>
     internal static string GetProcessPath(uint pid)
     {

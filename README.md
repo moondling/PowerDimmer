@@ -23,6 +23,8 @@ Initial Release
 New features
 * Toggle shade for a specific window via `Win + Alt + S`, usefull for that one bright screen without darkmode
 * Shade an area of a window via `Win + Alt + A` then select the area to shade. The shade will move with the window
+* Dimming steps aside while you drag files, text or links, so you can see the window you're dropping on (tray option "Undim while dragging")
+* Turn dimming on or off with `Ctrl + Win + Z` (or `Ctrl + Win + Alt + D`), or a left click on the tray icon
 
 ## Requirements
 

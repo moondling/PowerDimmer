@@ -20,7 +20,11 @@ public partial class App : Application
     private NotifyIconController? tray;
     private WinEventHook? foregroundHook;
     private WinEventHook? destroyHook;
+    private DragDropWatcher? dragWatcher;
     private HWND currentForeground;
+
+    // True while the overlays are hidden for a drag in progress.
+    private bool suspendedForDrag;
 
     private void App_Startup(object sender, StartupEventArgs e)
     {
@@ -37,6 +41,10 @@ public partial class App : Application
         foregroundHook = WinEventHook.ForAllWindows(PInvoke.EVENT_SYSTEM_FOREGROUND, OnForegroundChanged);
         destroyHook = WinEventHook.ForAllWindows(PInvoke.EVENT_OBJECT_DESTROY, OnWindowDestroyed);
 
+        dragWatcher = new DragDropWatcher();
+        dragWatcher.DragStarted += OnDragStarted;
+        dragWatcher.DragEnded += OnDragEnded;
+
         // Monitors can be added, removed or rearranged while the app runs; the
         // dim layer is rebuilt to match instead of being fixed at startup.
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
@@ -50,6 +58,10 @@ public partial class App : Application
 
     private void RegisterHotkeys()
     {
+        Register("QuickToggleHotkey", Key.Z, ModifierKeys.Windows | ModifierKeys.Control,
+            () => settings.DimmingEnabled = !settings.DimmingEnabled);
+
+        // The original, harder-to-reach toggle, kept for muscle memory.
         Register("PowerDimmerHotkey", Key.D, ModifierKeys.Windows | ModifierKeys.Control | ModifierKeys.Alt,
             () => settings.DimmingEnabled = !settings.DimmingEnabled);
 
@@ -179,6 +191,13 @@ public partial class App : Application
             var window = new DimWindow(bounds) { Opacity = settings.Opacity };
             window.Show();
             dimWindows.Add(window);
+
+            // Rebuilt mid-drag (e.g. a monitor change): stay out of the way
+            // until the drop like the overlays being replaced did.
+            if (suspendedForDrag)
+            {
+                Native.Hide(window.Handle);
+            }
         }
 
         UpdateDimming(foreground);
@@ -282,7 +301,9 @@ public partial class App : Application
     private void ApplyTaskbarDimming()
     {
         var taskbar = Native.FindTaskbar();
-        if (!taskbar.IsNull && settings.DimTaskbar && settings.DimmingEnabled)
+        // During a drag the taskbar stays reachable, so hovering a taskbar
+        // button can bring up the window to drop on.
+        if (!taskbar.IsNull && settings.DimTaskbar && settings.DimmingEnabled && !suspendedForDrag)
         {
             Native.SendToBottom(taskbar);
         }
@@ -328,6 +349,57 @@ public partial class App : Application
         {
             RemoveShade(orphaned);
         }
+    }
+
+    /// <summary>
+    /// Hides the overlays while something is dragged, so the window it will be
+    /// dropped on is visible. Drops already pass through the click-through
+    /// overlays; the problem was only being unable to see the target.
+    /// </summary>
+    private void OnDragStarted()
+    {
+        if (!settings.UndimWhileDragging || dimWindows.Count == 0)
+        {
+            return;
+        }
+
+        suspendedForDrag = true;
+
+        // Hidden natively rather than through WPF, so nothing is activated
+        // and the drag source keeps focus.
+        foreach (var window in dimWindows)
+        {
+            Native.Hide(window.Handle);
+        }
+
+        if (settings.DimTaskbar)
+        {
+            RestoreTaskbar();
+        }
+    }
+
+    private void OnDragEnded()
+    {
+        if (!suspendedForDrag)
+        {
+            return;
+        }
+
+        suspendedForDrag = false;
+
+        // Dimming may have been switched off during the drag, which closed
+        // the overlays; then there is nothing to bring back.
+        if (!settings.DimmingEnabled || dimWindows.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var window in dimWindows)
+        {
+            Native.ShowNoActivate(window.Handle);
+        }
+
+        UpdateDimming(currentForeground);
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -425,6 +497,7 @@ public partial class App : Application
 
         foregroundHook?.Dispose();
         destroyHook?.Dispose();
+        dragWatcher?.Dispose();
         tray?.Dispose();
 
         base.OnExit(e);

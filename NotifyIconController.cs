@@ -25,15 +25,33 @@ internal sealed class NotifyIconController : IDisposable
     {
         icon = new TaskbarIcon
         {
-            ToolTipText = "PowerDimmer",
             IconSource = LoadTrayIcon(),
             ContextMenu = BuildMenu(settings),
             MenuActivation = PopupActivationMode.RightClick,
             DataContext = settings,
+            NoLeftClickDelay = true,
+        };
+
+        // A left click is the quickest way to switch dimming off and back on,
+        // e.g. to look at something behind the focused window.
+        icon.TrayLeftMouseUp += (_, _) => settings.DimmingEnabled = !settings.DimmingEnabled;
+
+        UpdateToolTip(settings);
+        settings.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(Settings.DimmingEnabled))
+            {
+                UpdateToolTip(settings);
+            }
         };
 
         icon.ForceCreate();
     }
+
+    private void UpdateToolTip(Settings settings) =>
+        icon.ToolTipText = settings.DimmingEnabled
+            ? "PowerDimmer: on (click to turn off)"
+            : "PowerDimmer: off (click to turn on)";
 
     /// <summary>Raised when the user picks Exit.</summary>
     public event Action? ExitClicked;
@@ -42,9 +60,10 @@ internal sealed class NotifyIconController : IDisposable
     {
         var menu = new ContextMenu { DataContext = settings };
 
-        menu.Items.Add(Toggle("_Dimming active", nameof(Settings.DimmingEnabled), "Ctrl+Win+Alt+D"));
+        menu.Items.Add(Toggle("_Dimming active", nameof(Settings.DimmingEnabled), "Ctrl+Win+Z"));
         menu.Items.Add(Toggle("Dim _taskbar", nameof(Settings.DimTaskbar)));
         menu.Items.Add(Toggle("Keep app's other _windows undimmed", nameof(Settings.UndimSameAppWindows)));
+        menu.Items.Add(Toggle("Undim while d_ragging", nameof(Settings.UndimWhileDragging)));
         menu.Items.Add(Toggle("Window _shades enabled", nameof(Settings.WindowShadeEnabled), "Win+Alt+S"));
         menu.Items.Add(Toggle("Active on _launch", nameof(Settings.ActiveOnLaunch)));
         menu.Items.Add(new Separator());

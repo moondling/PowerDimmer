@@ -31,6 +31,7 @@ public sealed class Settings : INotifyPropertyChanged
     private bool dimTaskbar = true;
     private bool windowShadeEnabled = true;
     private bool undimSameAppWindows = true;
+    private bool undimWhileDragging = true;
     private int brightness = 50;
     private bool dimmingEnabled;
 
@@ -72,6 +73,17 @@ public sealed class Settings : INotifyPropertyChanged
     {
         get => undimSameAppWindows;
         set => Set(ref undimSameAppWindows, value);
+    }
+
+    /// <summary>
+    /// Whether the dim layer gets out of the way while something is being
+    /// dragged, so the window it is dropped on can be seen.
+    /// </summary>
+    [JsonPropertyName("undimWhileDragging")]
+    public bool UndimWhileDragging
+    {
+        get => undimWhileDragging;
+        set => Set(ref undimWhileDragging, value);
     }
 
     /// <summary>Whether the window and area shade hotkeys do anything.</summary>
@@ -180,6 +192,11 @@ public sealed class Settings : INotifyPropertyChanged
         if (bool.TryParse(Raw(root, "undimSameAppWindows"), out var undimSameAppWindows))
         {
             settings.undimSameAppWindows = undimSameAppWindows;
+        }
+
+        if (bool.TryParse(Raw(root, "undimWhileDragging"), out var undimWhileDragging))
+        {
+            settings.undimWhileDragging = undimWhileDragging;
         }
 
         if (int.TryParse(Raw(root, "brightness"), out var brightness))
