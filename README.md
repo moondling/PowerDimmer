@@ -14,17 +14,29 @@ A simple distraction dimmer for Windows
 
 ## Features
 
-Initial Release
+* **Dims everything except the focused window**, across all monitors
+* **Keeps the focused app's other windows bright** (dialogs, tool palettes, a render window)
+* **Pin windows** so they stay undimmed alongside the focused one
+* **Window shades**: darken one glaring window, or just an area of it, that has no dark mode; the shade follows the window
+* **Steps aside while you drag** files, text or links, so you can see where you're dropping
+* **Quick on/off** with a hotkey or a left click on the tray icon
+* Adjustable brightness, optional taskbar dimming, and start-on-launch, all from the tray menu
 
-* Dims all but currently focused window
-* Toggle dimming for a specific window via `Win + Shift + D`
-* Adjust brightness level from the system tray context menu
+### Shortcuts
 
-New features
-* Toggle shade for a specific window via `Win + Alt + S`, usefull for that one bright screen without darkmode
-* Shade an area of a window via `Win + Alt + A` then select the area to shade. The shade will move with the window
-* Dimming steps aside while you drag files, text or links, so you can see the window you're dropping on (tray option "Undim while dragging")
-* Turn dimming on or off with `Ctrl + Win + Z` (or `Ctrl + Win + Alt + D`), or a left click on the tray icon
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl + Win + Z` | Turn dimming on/off (also `Ctrl + Win + Alt + D`, or left-click the tray icon) |
+| `Win + Shift + D` | Pin/unpin the focused window so it stays undimmed |
+| `Win + Alt + S` | Shade/unshade the focused window |
+| `Win + Alt + A` | Shade an area of the focused window (drag to select) |
+
+### What this fork adds
+
+* Updated to .NET 10, with a tray menu that follows the system light/dark theme
+* The focused app's other windows stay undimmed
+* The taskbar no longer gets stuck dimmed after Alt-Tab
+* Undim while dragging, the `Ctrl + Win + Z` toggle and tray click-to-toggle
 
 ## Requirements
 
